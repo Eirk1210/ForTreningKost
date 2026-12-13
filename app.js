@@ -26,6 +26,8 @@ function defaultState() {
     workouts: [],   // fullførte økter
     active: null,   // pågående økt
     rest: null,     // {end, total, exercise}
+    weights: [],    // {date:'YYYY-MM-DD', kg}
+    clipboard: null, // {from:'YYYY-MM-DD', meal, entries:[...]}
   };
 }
 
@@ -64,7 +66,7 @@ function setTab(t) { UI.tab = t; render(); window.scrollTo(0, 0); }
 
 function render() {
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === UI.tab));
-  ({ dagbok: renderDiary, matvarer: renderFoods, trening: renderTraining, innstillinger: renderSettings })[UI.tab]();
+  ({ dagbok: renderDiary, matvarer: renderFoods, trening: renderTraining, vekt: renderWeight, innstillinger: renderSettings })[UI.tab]();
   renderRest();
 }
 
@@ -75,7 +77,7 @@ function renderDiary() {
   const t = sumEntries(all);
   const { kcalGoal, proteinGoal } = S.settings;
   $('#topbar').innerHTML = `<h1>${esc(niceDate(UI.date))}</h1>
-    <div class="datenav"><button class="btn" data-action="day" data-d="-1">‹</button>
+    <div class="datenav"><button class="btn" data-action="calendar">📅</button><button class="btn" data-action="day" data-d="-1">‹</button>
     <button class="btn" data-action="day" data-d="0">I dag</button>
     <button class="btn" data-action="day" data-d="1">›</button></div>`;
   const pct = (v, g) => Math.min(100, g ? v / g * 100 : 0);
@@ -98,10 +100,35 @@ function renderDiary() {
         <div class="grow"><div class="name">${esc(e.name)}</div><small class="muted">${fmt(e.grams)} g</small></div>
         <div class="num">${r0(et.kcal)} kcal<br><small class="muted">${fmt(et.protein)} g prot</small></div></div>`;
     }
+    const cb = S.clipboard;
     html += `<div class="btnrow"><button class="btn small" data-action="add-to-meal" data-meal="${m.key}">+ Legg til</button>
+      ${list.length ? `<button class="btn small" data-action="copy-meal" data-meal="${m.key}">📋 Kopier</button>` : ''}
+      ${cb ? `<button class="btn small blue" data-action="paste-meal" data-meal="${m.key}">📥 Lim inn</button>` : ''}
       ${list.length ? `<button class="btn small" data-action="save-as-meal" data-meal="${m.key}">Lagre som måltid</button>` : ''}</div></div>`;
   }
+  if (S.clipboard) {
+    const c = S.clipboard; const lbl = MEALS.find(m => m.key === c.meal)?.label || '';
+    html = `<div class="card" style="background:#1d2a3d"><div class="row" style="padding:0"><div class="grow"><small class="muted">Kopiert</small><br>
+      <b>${esc(lbl)}, ${esc(niceDate(c.from).toLowerCase())}</b> <small class="muted">(${c.entries.length} matvarer · ${r0(sumEntries(c.entries).kcal)} kcal)</small></div>
+      <button class="btn ghost" data-action="clear-clip">Tøm</button></div><small class="muted">Trykk «Lim inn» under måltidet du vil legge det i.</small></div>` + html;
+  }
   $('#view').innerHTML = html;
+}
+
+function copyMeal(mealKey) {
+  const list = dayLog(UI.date)[mealKey];
+  S.clipboard = { from: UI.date, meal: mealKey, entries: list.map(e => ({ ...e })) };
+  save(); render(); toast(`${MEALS.find(m => m.key === mealKey).label} kopiert`);
+}
+function pasteEntries(entries, dateK, mealKey) {
+  const list = dayLog(dateK)[mealKey];
+  entries.forEach(e => list.push({ ...e, id: uid() }));
+  save();
+}
+function pasteMeal(mealKey) {
+  const c = S.clipboard; if (!c) return;
+  pasteEntries(c.entries, UI.date, mealKey);
+  render(); toast(`Limt inn i ${MEALS.find(m => m.key === mealKey).label.toLowerCase()}`);
 }
 
 function openAddSheet(mealKey) {
@@ -125,7 +152,10 @@ function renderAddSheet() {
       <small class="muted">per 100 g</small></div><div class="num">${r0(f.kcal)} kcal<br><small class="muted">${fmt(f.protein)} g prot</small></div></div>`).join('')
       : `<div class="empty">${S.foods.length ? 'Ingen treff' : 'Ingen matvarer lagret ennå. Scan en etikett eller legg inn en ny.'}</div>`}`;
   if ($('#add-list')) { $('#add-list').innerHTML = listHtml; return; }
+  const yd = parseKey(UI.date); yd.setDate(yd.getDate() - 1); const yk = dateKey(yd);
+  const yList = (S.log[yk] || {})[UI.addMeal] || [];
   openSheet(`<h3>Legg til i ${label}<button class="btn ghost" data-action="close-sheet">Lukk</button></h3>
+    ${yList.length ? `<button class="btn wide" data-action="copy-yesterday" style="margin:0 0 4px">↻ Samme ${label.toLowerCase()} som dagen før <small class="muted">(${yList.length} matvarer · ${r0(sumEntries(yList).kcal)} kcal)</small></button>` : ''}
     <div class="btnrow"><button class="btn primary" data-action="scan-new">📷 Scan etikett</button><button class="btn" data-action="new-food">+ Ny matvare</button></div>
     <input id="food-search" type="search" placeholder="Søk i matvarer og måltider" style="margin-top:12px" value="${esc(UI.foodSearch)}">
     <div id="add-list">${listHtml}</div>`);
@@ -140,7 +170,7 @@ function amountSheet({ f, grams, onSave, onDelete, title }) {
   const portion = f.portion || 0;
   openSheet(`<h3>${esc(title || f.name)}<button class="btn ghost" data-action="close-sheet">Lukk</button></h3>
     <small class="muted">Per 100 g: ${r0(f.kcal)} kcal · ${fmt(f.protein)} g protein</small>
-    <label>Mengde (gram)</label><input id="amt" type="number" inputmode="decimal" value="${grams}">
+    <label>Mengde (gram)</label><input id="amt" type="text" inputmode="decimal" autocomplete="off" value="${grams}">
     <div class="chips">${[50, 100, 150, 200, 250].map(g => `<button class="chip" data-g="${g}">${g} g</button>`).join('')}
       ${portion ? `<button class="chip" data-g="${portion}">1 porsjon (${fmt(portion)} g)</button>` : ''}</div>
     <div class="card" style="background:var(--card2)"><div class="summary">
@@ -218,12 +248,12 @@ function foodForm(existing, prefill, afterSave) {
     <label>Navn</label><input id="ff-name" value="${esc(f.name)}" placeholder="F.eks. Kyllingfilet">
     <div class="section-title">Per 100 g</div>
     <div class="grid2">
-      <div><label>Kalorier (kcal)</label><input id="ff-kcal" type="number" inputmode="decimal" value="${v(f.kcal)}"></div>
-      <div><label>Protein (g)</label><input id="ff-protein" type="number" inputmode="decimal" value="${v(f.protein)}"></div>
-      <div><label>Karbohydrater (g)</label><input id="ff-carbs" type="number" inputmode="decimal" value="${v(f.carbs)}"></div>
-      <div><label>Fett (g)</label><input id="ff-fat" type="number" inputmode="decimal" value="${v(f.fat)}"></div>
+      <div><label>Kalorier (kcal)</label><input id="ff-kcal" type="text" inputmode="decimal" autocomplete="off" value="${v(f.kcal)}"></div>
+      <div><label>Protein (g)</label><input id="ff-protein" type="text" inputmode="decimal" autocomplete="off" value="${v(f.protein)}"></div>
+      <div><label>Karbohydrater (g)</label><input id="ff-carbs" type="text" inputmode="decimal" autocomplete="off" value="${v(f.carbs)}"></div>
+      <div><label>Fett (g)</label><input id="ff-fat" type="text" inputmode="decimal" autocomplete="off" value="${v(f.fat)}"></div>
     </div>
-    <label>Porsjonsstørrelse i gram (valgfritt)</label><input id="ff-portion" type="number" inputmode="decimal" value="${v(f.portion)}">
+    <label>Porsjonsstørrelse i gram (valgfritt)</label><input id="ff-portion" type="text" inputmode="decimal" autocomplete="off" value="${v(f.portion)}">
     <button class="btn primary wide" id="ff-save">Lagre</button>
     ${existing ? `<button class="btn danger wide" id="ff-del">Slett matvare</button>` : ''}`);
   if (!existing) $('#ff-scan').addEventListener('click', () => {
@@ -255,10 +285,10 @@ function mealForm(existing) {
       <label>Navn</label><input id="mf-name" value="${esc(draft.name)}" placeholder="F.eks. Havregrøt med bær">
       <div class="section-title">Innhold</div>
       ${draft.items.length ? draft.items.map((it, i) => `<div class="row"><div class="grow name">${esc(food(it.foodId)?.name || '?')}</div>
-        <input data-i="${i}" class="mf-g" type="number" inputmode="decimal" value="${it.grams}" style="width:80px"> g
+        <input data-i="${i}" class="mf-g" type="text" inputmode="decimal" autocomplete="off" value="${it.grams}" style="width:80px"> g
         <button class="btn danger small" data-rm="${i}">✕</button></div>`).join('') : '<div class="empty">Ingen matvarer lagt til</div>'}
       ${S.foods.length ? `<div class="grid2" style="align-items:end"><div><label>Matvare</label><select id="mf-food">${opts}</select></div>
-        <div><label>Gram</label><input id="mf-grams" type="number" inputmode="decimal" value="100"></div></div>
+        <div><label>Gram</label><input id="mf-grams" type="text" inputmode="decimal" autocomplete="off" value="100"></div></div>
         <button class="btn wide" id="mf-add">+ Legg til matvare</button>` : '<div class="empty">Legg inn matvarer først.</div>'}
       <button class="btn primary wide" id="mf-save">Lagre måltid</button>
       ${existing ? `<button class="btn danger wide" id="mf-del">Slett måltid</button>` : ''}`);
@@ -366,7 +396,7 @@ function renderActiveWorkout() {
       ${prev ? `<div class="prev">Forrige (${esc(niceDate(prev.date))}): ${prev.sets.map(s => `${fmt(s.w)}×${s.r}`).join(', ')}</div>` : ''}
       <div class="setrow"><small class="muted idx">Sett</small><small class="muted" style="text-align:center">kg</small><small class="muted" style="text-align:center">Reps</small><span></span></div>
       ${e.sets.map((s, si) => `<div class="setrow ${s.done ? 'done' : ''}"><div class="idx">${si + 1}</div>
-        <input type="number" inputmode="decimal" value="${s.w}" data-set="${ei}:${si}:w">
+        <input type="text" inputmode="decimal" autocomplete="off" value="${s.w}" data-set="${ei}:${si}:w">
         <input type="number" inputmode="numeric" value="${s.r}" data-set="${ei}:${si}:r">
         <button class="check ${s.done ? 'done' : ''}" data-action="toggle-set" data-ei="${ei}" data-si="${si}">✓</button></div>`).join('')}
       <div class="btnrow"><button class="btn small" data-action="add-set" data-ei="${ei}">+ Sett</button>
@@ -422,6 +452,88 @@ setInterval(() => {
   renderRest();
 }, 500);
 
+// ---------- Kalender ----------
+function openCalendar(monthKey) {
+  const base = monthKey ? parseKey(monthKey) : parseKey(UI.date); base.setDate(1);
+  UI.calMonth = dateKey(base);
+  const y = base.getFullYear(), mo = base.getMonth();
+  const days = new Date(y, mo + 1, 0).getDate();
+  const startDow = (base.getDay() + 6) % 7; // mandag først
+  const today = dateKey(new Date()); const goal = S.settings.kcalGoal;
+  const workoutDays = new Set(S.workouts.map(w => w.date));
+  const weightDays = new Set(S.weights.map(w => w.date));
+  let cells = '';
+  for (let i = 0; i < startDow; i++) cells += '<div></div>';
+  let loggedDays = 0, kcalSum = 0, trainCount = 0;
+  for (let d = 1; d <= days; d++) {
+    const k = dateKey(new Date(y, mo, d)); const day = S.log[k];
+    const kcal = day ? sumEntries(MEALS.flatMap(m => day[m.key] || [])).kcal : 0;
+    if (kcal > 0) { loggedDays++; kcalSum += kcal; }
+    if (workoutDays.has(k)) trainCount++;
+    const cls = kcal <= 0 ? '' : (kcal > goal * 1.05 ? 'over' : kcal >= goal * 0.9 ? 'ok' : 'under');
+    cells += `<button class="cal-day ${k === UI.date ? 'sel' : ''} ${k === today ? 'today' : ''}" data-action="cal-pick" data-k="${k}">
+      <span class="dn">${d}</span><span class="kc ${cls}">${kcal > 0 ? r0(kcal) : ''}</span>
+      <span class="ic2">${workoutDays.has(k) ? '🏋️' : ''}${weightDays.has(k) ? '⚖️' : ''}</span></button>`;
+  }
+  const title = base.toLocaleDateString('no-NO', { month: 'long', year: 'numeric' });
+  const prev = dateKey(new Date(y, mo - 1, 1)), next = dateKey(new Date(y, mo + 1, 1));
+  openSheet(`<h3>Kalender<button class="btn ghost" data-action="close-sheet">Lukk</button></h3>
+    <div class="row" style="border:0"><button class="btn small" data-action="cal-month" data-k="${prev}">‹</button>
+      <div class="grow" style="text-align:center;font-weight:700;text-transform:capitalize">${title}</div>
+      <button class="btn small" data-action="cal-month" data-k="${next}">›</button></div>
+    <div class="cal-grid">${['Ma', 'Ti', 'On', 'To', 'Fr', 'Lø', 'Sø'].map(x => `<div class="cal-h">${x}</div>`).join('')}${cells}</div>
+    <div class="cal-legend"><span class="kc ok">●</span> nær målet <span class="kc under">●</span> under <span class="kc over">●</span> over · 🏋️ økt · ⚖️ innveiing</div>
+    <div class="card" style="background:var(--card2)"><small class="muted">Denne måneden</small><br>
+      ${loggedDays} dager ført · snitt ${loggedDays ? r0(kcalSum / loggedDays) : 0} kcal · ${trainCount} treningsøkter</div>`);
+}
+
+// ---------- Vekt ----------
+function renderWeight() {
+  $('#topbar').innerHTML = `<h1>Vekt</h1>`;
+  const list = [...S.weights].sort((a, b) => a.date.localeCompare(b.date));
+  const last = list[list.length - 1], first = list[0];
+  const today = dateKey(new Date());
+  const avg = days => { const from = new Date(); from.setDate(from.getDate() - days + 1); const fk = dateKey(from);
+    const xs = list.filter(w => w.date >= fk && w.date <= today); return xs.length ? xs.reduce((a, w) => a + w.kg, 0) / xs.length : null; };
+  const a7 = avg(7), a7prev = (() => { const t = new Date(); t.setDate(t.getDate() - 7); const f = new Date(); f.setDate(f.getDate() - 13);
+    const xs = list.filter(w => w.date >= dateKey(f) && w.date <= dateKey(t)); return xs.length ? xs.reduce((a, w) => a + w.kg, 0) / xs.length : null; })();
+  const sign = n => (n > 0 ? '+' : '') + fmt(n);
+  $('#view').innerHTML = `
+    <div class="card"><h2>Registrer innveiing</h2>
+      <div class="grid2"><div><label>Dato</label><input id="w-date" type="date" value="${today}" max="${today}"></div>
+      <div><label>Vekt (kg)</label><input id="w-kg" type="text" inputmode="decimal" autocomplete="off" step="0.1" placeholder="${last ? fmt(last.kg) : 'F.eks. 82,4'}"></div></div>
+      <button class="btn primary wide" data-action="save-weight">Lagre</button></div>
+    ${list.length ? `<div class="card"><div class="summary">
+      <div class="stat"><small class="muted">Siste</small><b>${fmt(last.kg)} kg</b><small class="muted">${esc(niceDate(last.date))}</small></div>
+      <div class="stat"><small class="muted">Siden start</small><b>${sign(last.kg - first.kg)} kg</b><small class="muted">fra ${fmt(first.kg)} kg</small></div>
+      <div class="stat"><small class="muted">Snitt 7 dager</small><b>${a7 != null ? fmt(a7) + ' kg' : '–'}</b>
+        <small class="muted">${a7 != null && a7prev != null ? sign(a7 - a7prev) + ' kg mot uka før' : ''}</small></div>
+      <div class="stat"><small class="muted">Innveiinger</small><b>${list.length}</b></div></div>
+      ${weightChart(list)}</div>
+    <div class="card"><h2>Historikk</h2>${[...list].reverse().map(w => `<div class="row list-item" data-action="edit-weight" data-k="${w.date}">
+      <div class="grow">${esc(parseKey(w.date).toLocaleDateString('no-NO', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))}</div>
+      <div class="num"><b>${fmt(w.kg)} kg</b></div></div>`).join('')}</div>`
+    : '<div class="card"><div class="empty">Ingen innveiinger ennå. Legg inn den første over.</div></div>'}`;
+}
+function weightChart(list) {
+  const pts = list.slice(-60); if (pts.length < 2) return '';
+  const W = 340, H = 150, P = 28;
+  const t0 = parseKey(pts[0].date).getTime(), t1 = parseKey(pts[pts.length - 1].date).getTime() || t0 + 1;
+  const kgs = pts.map(p => p.kg); let lo = Math.min(...kgs), hi = Math.max(...kgs); if (hi - lo < 1) { lo -= .5; hi += .5; }
+  const x = d => P + (parseKey(d).getTime() - t0) / Math.max(1, t1 - t0) * (W - P - 8);
+  const yy = kg => 8 + (hi - kg) / (hi - lo) * (H - 26);
+  const path = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.date).toFixed(1)},${yy(p.kg).toFixed(1)}`).join(' ');
+  const lbl = d => parseKey(d).toLocaleDateString('no-NO', { day: 'numeric', month: 'short' });
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;margin-top:12px">
+    <line x1="${P}" x2="${W - 8}" y1="${yy(hi)}" y2="${yy(hi)}" stroke="#2c313c"/><line x1="${P}" x2="${W - 8}" y1="${yy(lo)}" y2="${yy(lo)}" stroke="#2c313c"/>
+    <text x="0" y="${yy(hi) + 4}" fill="#8b92a1" font-size="10">${fmt(hi)}</text><text x="0" y="${yy(lo) + 4}" fill="#8b92a1" font-size="10">${fmt(lo)}</text>
+    <path d="${path}" fill="none" stroke="#60a5fa" stroke-width="2.5" stroke-linejoin="round"/>
+    ${pts.map(p => `<circle cx="${x(p.date).toFixed(1)}" cy="${yy(p.kg).toFixed(1)}" r="3" fill="#60a5fa"/>`).join('')}
+    <text x="${P}" y="${H - 2}" fill="#8b92a1" font-size="10">${lbl(pts[0].date)}</text>
+    <text x="${W - 8}" y="${H - 2}" fill="#8b92a1" font-size="10" text-anchor="end">${lbl(pts[pts.length - 1].date)}</text></svg>`;
+}
+function setWeight(k, kg) { S.weights = S.weights.filter(w => w.date !== k); if (kg > 0) S.weights.push({ date: k, kg: r1(kg) }); save(); }
+
 // ---------- Innstillinger ----------
 function renderSettings() {
   $('#topbar').innerHTML = `<h1>Innstillinger</h1>`;
@@ -435,7 +547,7 @@ function renderSettings() {
       <div class="btnrow"><button class="btn" data-action="export">Eksporter data</button>
       <label class="btn" style="margin:0;color:var(--text);text-align:center">Importer data<input type="file" id="import" accept="application/json,.json" hidden></label></div></div>
     <div class="card"><h2>Om appen</h2><p class="muted" style="margin:0;font-size:14px">
-      ${S.foods.length} matvarer · ${S.meals.length} måltider · ${S.templates.length} maler · ${S.workouts.length} økter.<br>
+      ${S.foods.length} matvarer · ${S.meals.length} måltider · ${S.templates.length} maler · ${S.workouts.length} økter · ${S.weights.length} innveiinger.<br>
       Scanningen av næringsinnhold skjer helt på telefonen. Ingen bilder lastes opp.</p></div>`;
   $('#import').addEventListener('change', async ev => {
     const file = ev.target.files[0]; if (!file) return;
@@ -576,6 +688,30 @@ document.addEventListener('click', e => {
     case 'edit-entry': editEntry(d.meal, d.id); break;
     case 'save-as-meal': saveAsMeal(d.meal); break;
     case 'close-sheet': closeSheet(); break;
+    case 'copy-meal': copyMeal(d.meal); break;
+    case 'paste-meal': pasteMeal(d.meal); break;
+    case 'clear-clip': S.clipboard = null; save(); render(); break;
+    case 'copy-yesterday': {
+      const yd = parseKey(UI.date); yd.setDate(yd.getDate() - 1);
+      pasteEntries((S.log[dateKey(yd)] || {})[UI.addMeal] || [], UI.date, UI.addMeal); closeSheet(); render(); toast('Lagt til fra dagen før'); break;
+    }
+    case 'calendar': openCalendar(); break;
+    case 'cal-month': openCalendar(d.k); break;
+    case 'cal-pick': UI.date = d.k; closeSheet(); setTab('dagbok'); break;
+    case 'save-weight': {
+      const k = $('#w-date').value || dateKey(new Date()); const kg = num($('#w-kg').value);
+      if (!(kg > 20 && kg < 400)) { $('#w-kg').focus(); break; }
+      setWeight(k, kg); render(); toast('Innveiing lagret'); break;
+    }
+    case 'edit-weight': {
+      const w = S.weights.find(x => x.date === d.k);
+      openSheet(`<h3>${esc(parseKey(w.date).toLocaleDateString('no-NO', { day: 'numeric', month: 'long', year: 'numeric' }))}<button class="btn ghost" data-action="close-sheet">Lukk</button></h3>
+        <label>Vekt (kg)</label><input id="ew-kg" type="text" inputmode="decimal" autocomplete="off" step="0.1" value="${w.kg}">
+        <button class="btn primary wide" id="ew-save">Lagre</button><button class="btn danger wide" id="ew-del">Slett</button>`);
+      $('#ew-save').addEventListener('click', () => { const kg = num($('#ew-kg').value); if (kg > 20 && kg < 400) { setWeight(w.date, kg); closeSheet(); render(); } });
+      $('#ew-del').addEventListener('click', () => { setWeight(w.date, 0); closeSheet(); render(); });
+      break;
+    }
     case 'new-food': {
       const inDiary = UI.tab === 'dagbok' && UI.addMeal;
       foodForm(null, null, inDiary ? f => { openAddSheet(UI.addMeal); pickFood(f.id); } : null); break;

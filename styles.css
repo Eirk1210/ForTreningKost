@@ -90,3 +90,15 @@ input:focus { outline: 2px solid var(--accent2); border-color: transparent; }
 .chip { background: var(--card2); border: 0; color: var(--text); padding: 7px 11px; border-radius: 999px; font: inherit; font-size: 14px; }
 .chip.active { background: var(--accent2); color: #04203f; }
 .list-item { cursor: pointer; }
+
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-top: 6px; }
+.cal-h { text-align: center; font-size: 12px; color: var(--muted); padding: 4px 0; }
+.cal-day { background: var(--card2); border: 2px solid transparent; border-radius: 10px; color: var(--text); padding: 4px 0 3px;
+  min-height: 58px; display: flex; flex-direction: column; align-items: center; gap: 1px; font: inherit; }
+.cal-day .dn { font-weight: 700; font-size: 14px; }
+.cal-day .kc { font-size: 10px; font-weight: 600; min-height: 12px; }
+.cal-day .ic2 { font-size: 10px; min-height: 12px; }
+.cal-day.today { border-color: var(--line); }
+.cal-day.sel { border-color: var(--accent2); }
+.kc.ok { color: var(--accent); } .kc.under { color: var(--accent2); } .kc.over { color: var(--warn); }
+.cal-legend { font-size: 12px; color: var(--muted); margin-top: 8px; }

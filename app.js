@@ -28,9 +28,19 @@ function defaultState() {
     rest: null,     // {end, total, exercise}
     weights: [],    // {date:'YYYY-MM-DD', kg}
     clipboard: null, // {from:'YYYY-MM-DD', meal, entries:[...]}
+    activities: defaultActivities(), // {id, name, met}
   };
 }
 
+// MET-verdier (Compendium of Physical Activities, moderat intensitet). kcal = MET × kg × timer.
+function defaultActivities() {
+  return [
+    { id: 'gatur', name: 'Gåtur', met: 3.5 },
+    { id: 'langrenn', name: 'Langrenn', met: 9.0 },
+    { id: 'loping', name: 'Løping', met: 9.8 },
+    { id: 'sykling', name: 'Sykling', met: 7.5 },
+  ];
+}
 let S;
 try { S = Object.assign(defaultState(), JSON.parse(localStorage.getItem(STORE_KEY)) || {}); }
 catch (e) { S = defaultState(); }
@@ -56,7 +66,10 @@ function niceDate(k) {
 }
 function mmss(s) { s = Math.max(0, Math.ceil(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
 function food(id) { return S.foods.find(f => f.id === id); }
-function dayLog(k) { if (!S.log[k]) S.log[k] = { frokost: [], lunsj: [], middag: [], snacks: [] }; return S.log[k]; }
+function dayLog(k) { if (!S.log[k]) S.log[k] = { frokost: [], lunsj: [], middag: [], snacks: [] }; if (!S.log[k].trening) S.log[k].trening = []; return S.log[k]; }
+function bodyWeight() { const w = [...S.weights].sort((a, b) => a.date.localeCompare(b.date)); return w.length ? w[w.length - 1].kg : 80; }
+function activitiesSorted() { return [...S.activities].sort((a, b) => a.name.localeCompare(b.name, 'no')); }
+const burned = day => (day.trening || []).reduce((a, x) => a + x.kcal, 0);
 function entryTotals(e) { const f = e.grams / 100; return { kcal: e.kcal * f, protein: e.protein * f, carbs: (e.carbs || 0) * f, fat: (e.fat || 0) * f }; }
 function sumEntries(list) { return list.reduce((a, e) => { const t = entryTotals(e); a.kcal += t.kcal; a.protein += t.protein; a.carbs += t.carbs; a.fat += t.fat; return a; }, { kcal: 0, protein: 0, carbs: 0, fat: 0 }); }
 
@@ -75,6 +88,8 @@ function renderDiary() {
   const day = dayLog(UI.date);
   const all = MEALS.flatMap(m => day[m.key]);
   const t = sumEntries(all);
+  const burn = burned(day);
+  const net = t.kcal - burn;
   const { kcalGoal, proteinGoal } = S.settings;
   $('#topbar').innerHTML = `<h1>${esc(niceDate(UI.date))}</h1>
     <div class="datenav"><button class="btn" data-action="calendar">📅</button><button class="btn" data-action="day" data-d="-1">‹</button>
@@ -82,13 +97,13 @@ function renderDiary() {
     <button class="btn" data-action="day" data-d="1">›</button></div>`;
   const pct = (v, g) => Math.min(100, g ? v / g * 100 : 0);
   let html = `<div class="card"><div class="summary">
-    <div class="stat"><small class="muted">Kalorier</small><b>${r0(t.kcal)} <small class="muted">/ ${kcalGoal}</small></b>
-      <div class="bar ${t.kcal > kcalGoal ? 'over' : ''}"><i style="width:${pct(t.kcal, kcalGoal)}%"></i></div>
-      <small class="muted">${t.kcal <= kcalGoal ? r0(kcalGoal - t.kcal) + ' igjen' : r0(t.kcal - kcalGoal) + ' over'}</small></div>
+    <div class="stat"><small class="muted">Kalorier${burn ? ' (netto)' : ''}</small><b>${r0(net)} <small class="muted">/ ${kcalGoal}</small></b>
+      <div class="bar ${net > kcalGoal ? 'over' : ''}"><i style="width:${pct(Math.max(0, net), kcalGoal)}%"></i></div>
+      <small class="muted">${net <= kcalGoal ? r0(kcalGoal - net) + ' igjen' : r0(net - kcalGoal) + ' over'}</small></div>
     <div class="stat"><small class="muted">Protein</small><b>${r0(t.protein)} g <small class="muted">/ ${proteinGoal} g</small></b>
       <div class="bar blue"><i style="width:${pct(t.protein, proteinGoal)}%"></i></div>
       <small class="muted">${t.protein < proteinGoal ? r0(proteinGoal - t.protein) + ' g igjen' : 'Mål nådd 💪'}</small></div>
-  </div><small class="muted">Karbo ${r0(t.carbs)} g · Fett ${r0(t.fat)} g</small></div>`;
+  </div><small class="muted">${burn ? `Mat ${r0(t.kcal)} − trening ${r0(burn)} = ${r0(net)} kcal · ` : ''}Karbo ${r0(t.carbs)} g · Fett ${r0(t.fat)} g</small></div>`;
   for (const m of MEALS) {
     const list = day[m.key];
     const mt = sumEntries(list);
@@ -106,6 +121,11 @@ function renderDiary() {
       ${cb ? `<button class="btn small blue" data-action="paste-meal" data-meal="${m.key}">📥 Lim inn</button>` : ''}
       ${list.length ? `<button class="btn small" data-action="save-as-meal" data-meal="${m.key}">Lagre som måltid</button>` : ''}</div></div>`;
   }
+  html += `<div class="card"><h2>Trening <small>${burn ? '−' + r0(burn) + ' kcal' : ''}</small></h2>
+    ${day.trening.length ? day.trening.map(x => `<div class="row list-item" data-action="edit-activity" data-id="${x.id}">
+      <div class="grow"><div class="name">${esc(x.name)}</div><small class="muted">${x.minutes} min</small></div>
+      <div class="num" style="color:var(--accent)">−${r0(x.kcal)} kcal</div></div>`).join('') : '<div class="empty">Ingen aktivitet ført</div>'}
+    <div class="btnrow"><button class="btn small" data-action="add-activity">+ Legg til aktivitet</button></div></div>`;
   if (S.clipboard) {
     const c = S.clipboard; const lbl = MEALS.find(m => m.key === c.meal)?.label || '';
     html = `<div class="card" style="background:#1d2a3d"><div class="row" style="padding:0"><div class="grow"><small class="muted">Kopiert</small><br>
@@ -452,6 +472,56 @@ setInterval(() => {
   renderRest();
 }, 500);
 
+// ---------- Aktiviteter (forbrente kalorier) ----------
+function activitySheet(existing) {
+  const acts = activitiesSorted();
+  const kg = bodyWeight();
+  const sel = existing ? (acts.find(a => a.name === existing.name) || acts[0]) : acts[0];
+  openSheet(`<h3>${existing ? 'Rediger aktivitet' : 'Legg til aktivitet'}<button class="btn ghost" data-action="close-sheet">Lukk</button></h3>
+    <label>Aktivitet</label>
+    <div class="chips" id="act-chips">${acts.map(a => `<button class="chip ${a.id === sel.id ? 'active' : ''}" data-id="${a.id}">${esc(a.name)}</button>`).join('')}
+      <button class="chip" id="act-new">+ Ny aktivitet</button></div>
+    <label>Varighet (minutter)</label><input id="act-min" type="text" inputmode="numeric" autocomplete="off" value="${existing ? existing.minutes : 30}">
+    <div class="chips">${[15, 30, 45, 60, 90].map(m => `<button class="chip" data-m="${m}">${m} min</button>`).join('')}</div>
+    <label>Forbrente kalorier (kan endres, f.eks. fra pulsklokka)</label><input id="act-kcal" type="text" inputmode="numeric" autocomplete="off">
+    <small class="muted" id="act-info"></small>
+    <button class="btn primary wide" id="act-save">Lagre</button>
+    ${existing ? '<button class="btn danger wide" id="act-del">Fjern</button>' : ''}`);
+  let cur = sel, manual = !!existing;
+  const kcalInp = $('#act-kcal'), minInp = $('#act-min');
+  const calc = () => r0(cur.met * kg * num(minInp.value) / 60);
+  const upd = () => { if (!manual) kcalInp.value = calc(); $('#act-info').textContent = `Beregnet: ${calc()} kcal (${esc(cur.name)}, ${fmt(kg)} kg kroppsvekt${S.weights.length ? '' : ' – legg inn vekt under «Vekt» for riktigere tall'})`; };
+  if (existing) kcalInp.value = r0(existing.kcal);
+  upd();
+  $('#act-chips').querySelectorAll('[data-id]').forEach(c => c.addEventListener('click', () => {
+    cur = acts.find(a => a.id === c.dataset.id); manual = false;
+    $('#act-chips').querySelectorAll('.chip').forEach(x => x.classList.toggle('active', x === c)); upd(); }));
+  $('#sheet').querySelectorAll('[data-m]').forEach(c => c.addEventListener('click', () => { minInp.value = c.dataset.m; manual = false; upd(); }));
+  minInp.addEventListener('input', () => { manual = false; upd(); });
+  kcalInp.addEventListener('input', () => { manual = true; });
+  $('#act-new').addEventListener('click', () => newActivitySheet(() => activitySheet(existing)));
+  $('#act-save').addEventListener('click', () => {
+    const minutes = r0(num(minInp.value)), kcal = num(kcalInp.value);
+    if (!(minutes > 0) || !(kcal >= 0)) { minInp.focus(); return; }
+    const list = dayLog(UI.date).trening;
+    if (existing) Object.assign(existing, { name: cur.name, minutes, kcal });
+    else list.push({ id: uid(), name: cur.name, minutes, kcal });
+    save(); closeSheet(); render();
+  });
+  if (existing) $('#act-del').addEventListener('click', () => { const list = dayLog(UI.date).trening; list.splice(list.indexOf(existing), 1); save(); closeSheet(); render(); });
+}
+function newActivitySheet(back) {
+  openSheet(`<h3>Ny aktivitet<button class="btn ghost" id="na-back">Tilbake</button></h3>
+    <label>Navn</label><input id="na-name" placeholder="F.eks. Svømming">
+    <label>Intensitet</label><select id="na-met">
+      <option value="3">Lett (rolig gåtur, yoga) – MET 3</option><option value="5">Moderat (rask gange, lett sykling) – MET 5</option>
+      <option value="7" selected>Hard (jogging, svømming) – MET 7</option><option value="10">Svært hard (intervaller, rask løping) – MET 10</option></select>
+    <button class="btn primary wide" id="na-save">Lagre aktivitet</button>`);
+  $('#na-back').addEventListener('click', back);
+  $('#na-save').addEventListener('click', () => { const name = $('#na-name').value.trim(); if (!name) return;
+    S.activities.push({ id: uid(), name, met: num($('#na-met').value) }); save(); back(); });
+}
+
 // ---------- Kalender ----------
 function openCalendar(monthKey) {
   const base = monthKey ? parseKey(monthKey) : parseKey(UI.date); base.setDate(1);
@@ -467,7 +537,7 @@ function openCalendar(monthKey) {
   let loggedDays = 0, kcalSum = 0, trainCount = 0;
   for (let d = 1; d <= days; d++) {
     const k = dateKey(new Date(y, mo, d)); const day = S.log[k];
-    const kcal = day ? sumEntries(MEALS.flatMap(m => day[m.key] || [])).kcal : 0;
+    const kcal = day ? sumEntries(MEALS.flatMap(m => day[m.key] || [])).kcal - burned(day) : 0;
     if (kcal > 0) { loggedDays++; kcalSum += kcal; }
     if (workoutDays.has(k)) trainCount++;
     const cls = kcal <= 0 ? '' : (kcal > goal * 1.05 ? 'over' : kcal >= goal * 0.9 ? 'ok' : 'under');
@@ -696,6 +766,8 @@ document.addEventListener('click', e => {
       pasteEntries((S.log[dateKey(yd)] || {})[UI.addMeal] || [], UI.date, UI.addMeal); closeSheet(); render(); toast('Lagt til fra dagen før'); break;
     }
     case 'calendar': openCalendar(); break;
+    case 'add-activity': activitySheet(null); break;
+    case 'edit-activity': activitySheet(dayLog(UI.date).trening.find(x => x.id === d.id)); break;
     case 'cal-month': openCalendar(d.k); break;
     case 'cal-pick': UI.date = d.k; closeSheet(); setTab('dagbok'); break;
     case 'save-weight': {

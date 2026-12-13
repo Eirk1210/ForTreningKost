@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Kost &amp; Løft">
+  <meta name="theme-color" content="#0f1115">
+  <title>Kost &amp; Løft</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header id="topbar"></header>
+  <main id="view"></main>
+  <div id="restbar" class="hidden"></div>
+  <nav id="tabs">
+    <button data-tab="dagbok"><span class="ic">🍽️</span>Dagbok</button>
+    <button data-tab="matvarer"><span class="ic">🥫</span>Matvarer</button>
+    <button data-tab="trening"><span class="ic">🏋️</span>Trening</button>
+    <button data-tab="innstillinger"><span class="ic">⚙️</span>Innstillinger</button>
+  </nav>
+  <div id="sheet-backdrop" class="hidden"><div id="sheet"></div></div>
+  <div id="scanner" class="hidden">
+    <video id="scan-video" playsinline muted autoplay></video>
+    <div class="scan-frame"></div>
+    <div class="scan-top">
+      <button class="btn ghost" data-action="scan-close">Avbryt</button>
+      <span id="scan-status">Starter kamera…</span>
+    </div>
+    <div class="scan-panel">
+      <div class="scan-vals">
+        <div><small>kcal/100 g</small><b id="sv-kcal">–</b></div>
+        <div><small>Protein</small><b id="sv-protein">–</b></div>
+        <div><small>Karbo</small><b id="sv-carbs">–</b></div>
+        <div><small>Fett</small><b id="sv-fat">–</b></div>
+      </div>
+      <p class="hint">Hold næringsinnholdet («per 100 g») inne i rammen. Verdiene oppdateres fortløpende.</p>
+      <button class="btn primary wide" data-action="scan-use" id="scan-use" disabled>Bruk verdiene</button>
+    </div>
+  </div>
+  <script src="vendor/tesseract.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -12,7 +12,7 @@ const MEALS = [
 
 function defaultState() {
   return {
-    settings: { kcalGoal: 2500, proteinGoal: 150 },
+    settings: { kcalGoal: 2500, proteinGoal: 150, apiKey: '', model: 'claude-opus-5-5' },
     foods: [],      // {id, name, kcal, protein, carbs, fat, portion}  (verdier per 100 g, portion i gram)
     meals: [],      // {id, name, items:[{foodId, grams}]}
     log: {},        // {'YYYY-MM-DD': {frokost:[entry], ...}}  entry: {id, foodId, name, grams, kcal, protein, carbs, fat} (per 100 g)
@@ -42,7 +42,7 @@ function defaultActivities() {
   ];
 }
 let S;
-try { S = Object.assign(defaultState(), JSON.parse(localStorage.getItem(STORE_KEY)) || {}); }
+try { S = Object.assign(defaultState(), JSON.parse(localStorage.getItem(STORE_KEY)) || {}); S.settings = Object.assign(defaultState().settings, S.settings); }
 catch (e) { S = defaultState(); }
 function save() { localStorage.setItem(STORE_KEY, JSON.stringify(S)); }
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -92,7 +92,7 @@ function renderDiary() {
   const net = t.kcal - burn;
   const { kcalGoal, proteinGoal } = S.settings;
   $('#topbar').innerHTML = `<h1>${esc(niceDate(UI.date))}</h1>
-    <div class="datenav"><button class="btn" data-action="calendar">📅</button><button class="btn" data-action="day" data-d="-1">‹</button>
+    <div class="datenav"><button class="btn" data-action="claude">✨</button><button class="btn" data-action="calendar">📅</button><button class="btn" data-action="day" data-d="-1">‹</button>
     <button class="btn" data-action="day" data-d="0">I dag</button>
     <button class="btn" data-action="day" data-d="1">›</button></div>`;
   const pct = (v, g) => Math.min(100, g ? v / g * 100 : 0);
@@ -544,6 +544,204 @@ function newActivitySheet(back) {
     S.activities.push({ id: uid(), name, met: num($('#na-met').value) }); save(); back(); });
 }
 
+// ---------- Claude (føre mat og trening med vanlig tekst) ----------
+const CLAUDE_MODELS = [
+  { id: 'claude-opus-5-5', label: 'Claude Opus 5.5 (smartest)' },
+  { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (raskere, billigere)' },
+  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5 (raskest, billigst)' },
+];
+const CLAUDE_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['reply', 'items', 'activities'],
+  properties: {
+    reply: { type: 'string', description: 'Kort svar til brukeren på norsk' },
+    items: { type: 'array', items: { type: 'object', additionalProperties: false,
+      required: ['meal', 'name', 'grams', 'kcal', 'protein', 'carbs', 'fat', 'food_id'],
+      properties: {
+        meal: { type: 'string', enum: ['frokost', 'lunsj', 'middag', 'snacks'] },
+        name: { type: 'string' },
+        grams: { type: ['number', 'null'], description: 'Mengde i gram, null hvis ukjent' },
+        kcal: { type: 'number', description: 'Totale kalorier for mengden' },
+        protein: { type: 'number', description: 'Totalt protein i gram' },
+        carbs: { type: 'number' }, fat: { type: 'number' },
+        food_id: { type: ['string', 'null'], description: 'id fra brukerens lagrede matvarer hvis den passer, ellers null' },
+      } } },
+    activities: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'minutes', 'kcal'],
+      properties: { name: { type: 'string' }, minutes: { type: 'number' }, kcal: { type: 'number' } } } },
+  },
+};
+let claudeChat = null; // {date, messages:[], pending:{items, activities}}
+let AnthropicLib = null;
+
+function claudeSystemPrompt() {
+  const foods = S.foods.map(f => `${f.id} | ${f.name} | per 100 g: ${r0(f.kcal)} kcal, ${f.protein} g protein, ${f.carbs || 0} g karbo, ${f.fat || 0} g fett${f.portion ? ' | porsjon ' + f.portion + ' g' : ''}`).join('\n') || '(ingen)';
+  const acts = activitiesSorted().map(a => `${a.name} (MET ${a.met})`).join(', ');
+  return `Du hjelper brukeren å føre mat og trening i en norsk kalori- og treningsdagbok. Brukeren beskriver med vanlig tekst hva de har spist eller trent.
+
+Gjør om beskrivelsen til matvarer (items) med realistiske anslag for kalorier, protein, karbohydrater og fett for mengden som er spist, basert på vanlige norske produkter og porsjonsstørrelser. Bruk brukerens lagrede matvarer når de passer (sett food_id og regn ut fra verdiene per 100 g). Del opp sammensatte måltider i hovedingrediensene når det gir bedre anslag. Velg måltid ut fra det brukeren sier; hvis ikke sagt, bruk klokkeslettet: før 10.30 frokost, 10.30–15 lunsj, 15–20 middag, ellers snacks.
+
+Hvis brukeren beskriver trening, legg den i activities med forbrente kalorier (MET × kroppsvekt × timer). Kroppsvekt: ${fmt(bodyWeight())} kg. Kjente aktiviteter: ${acts}.
+
+reply skal være én eller to korte setninger på norsk som oppsummerer hva du har ført, og nevner antagelser om mengder. Hvis brukeren bare stiller et spørsmål eller ber om endringer, svar i reply og returner den oppdaterte, komplette listen over det som skal føres (tom liste hvis ingenting skal føres). Ikke still oppfølgingsspørsmål når et rimelig anslag holder.
+
+Brukerens lagrede matvarer (id | navn | verdier):
+${foods}`;
+}
+
+function openClaude() {
+  if (!claudeChat || claudeChat.date !== UI.date) claudeChat = { date: UI.date, messages: [], log: [], pending: null };
+  drawClaude();
+}
+function pendingHtml(c) {
+  const pend = c.pending;
+  return pend && (pend.items.length || pend.activities.length) ? `<div class="card" style="background:var(--card2)">
+      ${pend.items.map(it => `<div class="row"><div class="grow"><div class="name">${esc(it.name)}</div>
+        <small class="muted">${esc(MEALS.find(m => m.key === it.meal)?.label || it.meal)}${it.grams ? ' · ' + fmt(it.grams) + ' g' : ''}</small></div>
+        <div class="num">${r0(it.kcal)} kcal<br><small class="muted">${fmt(it.protein)} g prot</small></div></div>`).join('')}
+      ${pend.activities.map(a => `<div class="row"><div class="grow"><div class="name">🏃 ${esc(a.name)}</div><small class="muted">${r0(a.minutes)} min</small></div>
+        <div class="num" style="color:var(--accent)">−${r0(a.kcal)} kcal</div></div>`).join('')}
+      <button class="btn primary wide" data-action="claude-apply">Legg til i dagboka (${esc(niceDate(c.date).toLowerCase())})</button></div>` : '';
+}
+
+// Gratis variant: åpner Claude-appen med ferdig tekst, og leser svaret fra utklippstavla.
+function claudeAppPrompt(userText) {
+  const foods = [...S.foods].sort((a, b) => (b.used || 0) - (a.used || 0)).slice(0, 30)
+    .map(f => `${f.id}|${f.name}|${r0(f.kcal)} kcal, ${f.protein} g prot, ${f.carbs || 0} g karbo, ${f.fat || 0} g fett per 100 g`).join('\n');
+  const now = new Date();
+  return `Hjelp meg å føre mat og trening i kaloriappen min «Kost & Løft». Lag realistiske anslag (norske produkter og porsjoner). Klokka er ${now.toTimeString().slice(0, 5)}. Velg måltid ut fra det jeg sier, ellers klokka (før 10.30 frokost, til 15 lunsj, til 20 middag, ellers snacks). Kroppsvekt for treningskalorier: ${fmt(bodyWeight())} kg.
+
+Svar med én kort setning med oppsummering, og deretter ÉN kodeblokk med JSON i nøyaktig dette formatet:
+{"kostloft":1,"items":[{"meal":"frokost|lunsj|middag|snacks","name":"…","grams":tall eller null,"kcal":totalt,"protein":g,"carbs":g,"fat":g,"food_id":id eller null}],"activities":[{"name":"…","minutes":tall,"kcal":tall}]}
+kcal/protein/carbs/fat er totalen for mengden som er spist. Bruk food_id når en av mine lagrede matvarer passer.${foods ? `
+
+Mine lagrede matvarer (id|navn|verdier):
+${foods}` : ''}
+
+Dette har jeg spist/trent: ${userText || ''}`;
+}
+function parseClaudePaste(text) {
+  const a = text.indexOf('{'), b = text.lastIndexOf('}');
+  if (a < 0 || b < a) throw new Error('Fant ingen data fra Claude i teksten.');
+  const data = JSON.parse(text.slice(a, b + 1));
+  const valid = MEALS.map(m => m.key);
+  const n = v => (typeof v === 'number' && isFinite(v) ? v : num(v));
+  return {
+    items: (data.items || []).filter(it => it && valid.includes(it.meal) && it.name).map(it => ({
+      meal: it.meal, name: String(it.name).slice(0, 80), grams: it.grams ? n(it.grams) : null,
+      kcal: n(it.kcal), protein: n(it.protein), carbs: n(it.carbs), fat: n(it.fat), food_id: it.food_id || null })),
+    activities: (data.activities || []).filter(x => x && x.name && n(x.minutes) > 0).map(x => ({ name: String(x.name).slice(0, 60), minutes: n(x.minutes), kcal: n(x.kcal) })),
+  };
+}
+function drawClaudeFree() {
+  const c = claudeChat;
+  openSheet(`<h3>✨ Før med Claude<button class="btn ghost" data-action="close-sheet">Lukk</button></h3>
+    <p class="muted" style="font-size:14px;margin:0">1. Skriv hva du har spist eller trent (eller vent og si det til Claude).<br>2. Trykk «Åpne Claude» og send meldingen.<br>3. Kopier svaret fra Claude, kom tilbake og trykk «Lim inn fra Claude».</p>
+    <textarea id="cf-in" rows="3" placeholder="F.eks. to egg og to skiver grovbrød med ost til frokost, og 45 min sykling"></textarea>
+    <button class="btn blue wide" id="cf-open">Åpne Claude</button>
+    <button class="btn primary wide" id="cf-paste">📋 Lim inn fra Claude</button>
+    <div id="cf-manual" class="hidden"><textarea id="cf-text" rows="4" placeholder="Lim inn svaret fra Claude her"></textarea>
+      <button class="btn wide" id="cf-read">Les inn</button></div>
+    <div id="cf-msg" class="muted" style="font-size:14px;margin-top:8px">${esc(c.note || '')}</div>
+    ${pendingHtml(c)}
+    <p class="muted" style="font-size:12px;margin-top:14px">Har du en API-nøkkel fra Anthropic, kan du legge den inn under Innstillinger for å chatte direkte i appen.</p>`);
+  const show = txt => {
+    try { c.pending = parseClaudePaste(txt); const n = c.pending.items.length + c.pending.activities.length;
+      c.note = n ? `Fant ${n} ting. Sjekk og trykk «Legg til».` : 'Svaret inneholdt ingenting å føre.'; drawClaudeFree(); }
+    catch (e) { $('#cf-msg').textContent = 'Kunne ikke lese svaret. Sørg for å kopiere hele svaret fra Claude (eller bare kodeblokken).'; $('#cf-manual').classList.remove('hidden'); }
+  };
+  $('#cf-open').addEventListener('click', () => {
+    const prompt = claudeAppPrompt($('#cf-in').value.trim());
+    // Kopierer også teksten, i tilfelle Claude-appen ikke fyller den inn automatisk.
+    if (navigator.clipboard) navigator.clipboard.writeText(prompt).catch(() => {});
+    window.open('https://claude.ai/new?q=' + encodeURIComponent(prompt), '_blank');
+  });
+  $('#cf-paste').addEventListener('click', async () => {
+    try { const txt = await navigator.clipboard.readText(); if (!txt) throw 0; show(txt); }
+    catch (e) { $('#cf-manual').classList.remove('hidden'); $('#cf-msg').textContent = 'Lim inn svaret i feltet under.'; $('#cf-text').focus(); }
+  });
+  $('#cf-read').addEventListener('click', () => show($('#cf-text').value));
+}
+
+function drawClaude(busy) {
+  const c = claudeChat;
+  if (!S.settings.apiKey) return drawClaudeFree();
+  const pendHtml = pendingHtml(c);
+  openSheet(`<h3>✨ Spør Claude<button class="btn ghost" data-action="close-sheet">Lukk</button></h3>
+    <div id="claude-log">${c.log.map(m => `<div class="bubble ${m.role}">${esc(m.text)}</div>`).join('') ||
+      '<p class="muted" style="font-size:14px">Skriv hva du har spist eller trent, f.eks. «to egg, to skiver grovbrød med ost og en kaffe latte til frokost» eller «løp 5 km på 28 min». Du kan bruke mikrofonen på tastaturet.</p>'}
+      ${busy ? '<div class="bubble assistant">Tenker…</div>' : ''}</div>
+    ${pendHtml}
+    <textarea id="claude-in" rows="3" placeholder="Hva har du spist eller trent?" ${busy ? 'disabled' : ''}></textarea>
+    <button class="btn blue wide" id="claude-send" ${busy ? 'disabled' : ''}>Send</button>`);
+  const inp = $('#claude-in');
+  $('#claude-send').addEventListener('click', () => sendClaude(inp.value));
+  if (!busy) setTimeout(() => inp.focus(), 50);
+  const log = $('#sheet'); log.scrollTop = log.scrollHeight;
+}
+
+async function sendClaude(text) {
+  text = text.trim(); if (!text) return;
+  const c = claudeChat;
+  const now = new Date();
+  c.log.push({ role: 'user', text });
+  c.messages.push({ role: 'user', content: `${text}\n\n(Dato som føres: ${c.date}. Klokka nå: ${now.toTimeString().slice(0, 5)}.)` });
+  drawClaude(true);
+  try {
+    if (!AnthropicLib) AnthropicLib = (await import('./vendor/anthropic.mjs')).Anthropic;
+    const client = new AnthropicLib({ apiKey: S.settings.apiKey, dangerouslyAllowBrowser: true });
+    const model = S.settings.model || 'claude-opus-5-5';
+    const params = {
+      model, max_tokens: 8000,
+      system: claudeSystemPrompt(),
+      messages: c.messages,
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: CLAUDE_SCHEMA } },
+    };
+    // Haiku har ikke server-side fallback ved avslag; Opus og Sonnet får det.
+    const res = model.startsWith('claude-haiku')
+      ? await client.messages.create(params)
+      : await client.beta.messages.create({ ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' });
+    if (res.stop_reason === 'refusal') throw new Error('Claude ville ikke svare på dette. Prøv å formulere det annerledes.');
+    if (res.stop_reason === 'max_tokens') throw new Error('Svaret ble for langt. Prøv å dele opp beskrivelsen.');
+    const textBlock = res.content.find(b => b.type === 'text');
+    const data = JSON.parse(textBlock.text);
+    c.messages.push({ role: 'assistant', content: res.content });
+    const valid = MEALS.map(m => m.key);
+    c.pending = {
+      items: (data.items || []).filter(it => valid.includes(it.meal) && it.kcal >= 0),
+      activities: (data.activities || []).filter(a => a.kcal >= 0 && a.minutes > 0),
+    };
+    c.log.push({ role: 'assistant', text: data.reply || 'Ferdig.' });
+  } catch (e) {
+    c.messages.pop();
+    let msg = e && e.message ? e.message : String(e);
+    if (e && e.status === 401) msg = 'API-nøkkelen ble ikke godtatt. Sjekk den under Innstillinger.';
+    else if (e && e.status === 429) msg = 'For mange forespørsler akkurat nå. Vent litt og prøv igjen.';
+    else if (e && (e.status === 400 && /credit/i.test(msg))) msg = 'API-kontoen mangler kreditt. Fyll på på console.anthropic.com.';
+    else if (e && e.name === 'APIConnectionError') msg = 'Fikk ikke kontakt med Claude. Sjekk nettforbindelsen.';
+    c.log.push({ role: 'assistant', text: '⚠️ ' + msg });
+  }
+  drawClaude(false);
+}
+
+function applyClaude() {
+  const c = claudeChat; const p = c.pending; if (!p) return;
+  const day = dayLog(c.date);
+  for (const it of p.items) {
+    const f = it.food_id ? food(it.food_id) : null;
+    if (f && it.grams) {
+      day[it.meal].push({ id: uid(), foodId: f.id, name: f.name, grams: it.grams, kcal: f.kcal, protein: f.protein, carbs: f.carbs || 0, fat: f.fat || 0 });
+    } else if (it.grams && it.grams > 0) {
+      const k = 100 / it.grams;
+      day[it.meal].push({ id: uid(), foodId: null, name: it.name, grams: it.grams, kcal: it.kcal * k, protein: it.protein * k, carbs: it.carbs * k, fat: it.fat * k, ai: true });
+    } else {
+      day[it.meal].push({ id: uid(), foodId: null, name: it.name, grams: 100, kcal: it.kcal, protein: it.protein, carbs: it.carbs, fat: it.fat, quick: true });
+    }
+  }
+  for (const a of p.activities) day.trening.push({ id: uid(), name: a.name, minutes: r0(a.minutes), kcal: a.kcal });
+  save(); closeSheet(); UI.date = c.date; setTab('dagbok');
+  toast(`${p.items.length + p.activities.length} ting lagt til`);
+  claudeChat = null;
+}
+
 // ---------- Kalender ----------
 function openCalendar(monthKey) {
   const base = monthKey ? parseKey(monthKey) : parseKey(UI.date); base.setDate(1);
@@ -634,6 +832,13 @@ function renderSettings() {
       <div class="grid2"><div><label>Kalorier (kcal)</label><input id="g-kcal" type="number" inputmode="numeric" value="${S.settings.kcalGoal}"></div>
       <div><label>Protein (g)</label><input id="g-protein" type="number" inputmode="numeric" value="${S.settings.proteinGoal}"></div></div>
       <button class="btn primary wide" data-action="save-goals">Lagre mål</button></div>
+    <div class="card"><h2>Claude</h2>
+      <p class="muted" style="margin:0 0 6px;font-size:14px">✨ i dagboka bruker Claude-appen din gratis. Valgfritt: med en API-nøkkel (betalt per bruk) kan du chatte med Claude direkte i appen i stedet.
+        Lag nøkkel på <a href="https://console.anthropic.com/settings/keys" target="_blank" style="color:var(--accent2)">console.anthropic.com</a>.
+        Nøkkelen lagres bare på denne telefonen og sendes bare til Anthropic.</p>
+      <label>API-nøkkel</label><input id="s-key" type="password" autocomplete="off" placeholder="sk-ant-…" value="${esc(S.settings.apiKey)}">
+      <label>Modell</label><select id="s-model">${CLAUDE_MODELS.map(m => `<option value="${m.id}" ${m.id === S.settings.model ? 'selected' : ''}>${m.label}</option>`).join('')}</select>
+      <button class="btn primary wide" data-action="save-claude">Lagre</button></div>
     <div class="card"><h2>Sikkerhetskopi</h2>
       <p class="muted" style="margin:0 0 6px;font-size:14px">Alt lagres bare på denne telefonen. Ta en kopi av og til, f.eks. til Filer eller iCloud Drive.</p>
       <div class="btnrow"><button class="btn" data-action="export">Eksporter data</button>
@@ -645,12 +850,13 @@ function renderSettings() {
     const file = ev.target.files[0]; if (!file) return;
     try { const data = JSON.parse(await file.text()); if (!data.foods || !data.log) throw 0;
       if (!confirm('Dette erstatter alle data på telefonen med innholdet i fila. Fortsette?')) return;
-      S = Object.assign(defaultState(), data); save(); render(); toast('Data importert');
+      const key = S.settings.apiKey; S = Object.assign(defaultState(), data); S.settings = Object.assign(defaultState().settings, data.settings, { apiKey: key }); save(); render(); toast('Data importert');
     } catch (e) { alert('Kunne ikke lese fila.'); }
   });
 }
 function exportData() {
-  const blob = new Blob([JSON.stringify(S, null, 1)], { type: 'application/json' });
+  const copy = JSON.parse(JSON.stringify(S)); copy.settings.apiKey = '';
+  const blob = new Blob([JSON.stringify(copy, null, 1)], { type: 'application/json' });
   const name = `kost-og-loft-${dateKey(new Date())}.json`;
   const file = new File([blob], name, { type: 'application/json' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) { navigator.share({ files: [file], title: name }).catch(() => {}); return; }
@@ -790,6 +996,10 @@ document.addEventListener('click', e => {
     case 'calendar': openCalendar(); break;
     case 'add-activity': activitySheet(null); break;
     case 'quick-add': quickSheet(UI.addMeal, null); break;
+    case 'claude': openClaude(); break;
+    case 'claude-apply': applyClaude(); break;
+    case 'goto-settings': closeSheet(); setTab('innstillinger'); break;
+    case 'save-claude': S.settings.apiKey = $('#s-key').value.trim(); S.settings.model = $('#s-model').value; save(); toast('Lagret'); break;
     case 'edit-activity': activitySheet(dayLog(UI.date).trening.find(x => x.id === d.id)); break;
     case 'cal-month': openCalendar(d.k); break;
     case 'cal-pick': UI.date = d.k; closeSheet(); setTab('dagbok'); break;

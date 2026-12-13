@@ -112,7 +112,7 @@ function renderDiary() {
     for (const e of list) {
       const et = entryTotals(e);
       html += `<div class="row list-item" data-action="edit-entry" data-meal="${m.key}" data-id="${e.id}">
-        <div class="grow"><div class="name">${esc(e.name)}</div><small class="muted">${fmt(e.grams)} g</small></div>
+        <div class="grow"><div class="name">${e.quick ? '⚡ ' : ''}${esc(e.name)}</div><small class="muted">${e.quick ? 'anslag' : fmt(e.grams) + ' g'}</small></div>
         <div class="num">${r0(et.kcal)} kcal<br><small class="muted">${fmt(et.protein)} g prot</small></div></div>`;
     }
     const cb = S.clipboard;
@@ -177,6 +177,7 @@ function renderAddSheet() {
   openSheet(`<h3>Legg til i ${label}<button class="btn ghost" data-action="close-sheet">Lukk</button></h3>
     ${yList.length ? `<button class="btn wide" data-action="copy-yesterday" style="margin:0 0 4px">↻ Samme ${label.toLowerCase()} som dagen før <small class="muted">(${yList.length} matvarer · ${r0(sumEntries(yList).kcal)} kcal)</small></button>` : ''}
     <div class="btnrow"><button class="btn primary" data-action="scan-new">📷 Scan etikett</button><button class="btn" data-action="new-food">+ Ny matvare</button></div>
+    <button class="btn wide" data-action="quick-add">⚡ Hurtigtillegg (bare kalorier)</button>
     <input id="food-search" type="search" placeholder="Søk i matvarer og måltider" style="margin-top:12px" value="${esc(UI.foodSearch)}">
     <div id="add-list">${listHtml}</div>`);
   $('#food-search').addEventListener('input', e => { UI.foodSearch = e.target.value; renderAddSheet(); });
@@ -221,9 +222,30 @@ function addMealItems(id) {
   save(); closeSheet(); render(); toast(`«${m.name}» lagt til`);
 }
 
+function quickSheet(mealKey, existing) {
+  const label = MEALS.find(m => m.key === mealKey).label;
+  openSheet(`<h3>⚡ Hurtigtillegg – ${label}<button class="btn ghost" data-action="close-sheet">Lukk</button></h3>
+    <label>Kalorier (kcal)</label><input id="q-kcal" type="text" inputmode="numeric" autocomplete="off" value="${existing ? r0(existing.kcal) : ''}" placeholder="F.eks. 600">
+    <div class="chips">${[100, 200, 300, 500, 800].map(k => `<button class="chip" data-k="${k}">${k}</button>`).join('')}</div>
+    <label>Protein (g, valgfritt)</label><input id="q-prot" type="text" inputmode="decimal" autocomplete="off" value="${existing && existing.protein ? fmt(existing.protein) : ''}">
+    <label>Beskrivelse (valgfritt)</label><input id="q-name" value="${existing ? esc(existing.name) : ''}" placeholder="F.eks. Pizza hos venner">
+    <button class="btn primary wide" id="q-save">Lagre</button>
+    ${existing ? '<button class="btn danger wide" id="q-del">Fjern</button>' : ''}`);
+  $('#sheet').querySelectorAll('[data-k]').forEach(c => c.addEventListener('click', () => { $('#q-kcal').value = c.dataset.k; }));
+  setTimeout(() => $('#q-kcal').focus(), 50);
+  $('#q-save').addEventListener('click', () => {
+    const kcal = num($('#q-kcal').value); if (!(kcal > 0)) { $('#q-kcal').focus(); return; }
+    const data = { name: $('#q-name').value.trim() || 'Hurtigtillegg', grams: 100, kcal, protein: num($('#q-prot').value), carbs: 0, fat: 0, quick: true, foodId: null };
+    if (existing) Object.assign(existing, data); else dayLog(UI.date)[mealKey].push({ id: uid(), ...data });
+    save(); closeSheet(); render();
+  });
+  if (existing) $('#q-del').addEventListener('click', () => { const list = dayLog(UI.date)[mealKey]; list.splice(list.indexOf(existing), 1); save(); closeSheet(); render(); });
+}
+
 function editEntry(mealKey, id) {
   const list = dayLog(UI.date)[mealKey];
   const e = list.find(x => x.id === id);
+  if (e.quick) return quickSheet(mealKey, e);
   amountSheet({ f: e, title: e.name, grams: e.grams,
     onSave: g => { e.grams = g; save(); closeSheet(); render(); },
     onDelete: () => { list.splice(list.indexOf(e), 1); save(); closeSheet(); render(); } });
@@ -767,6 +789,7 @@ document.addEventListener('click', e => {
     }
     case 'calendar': openCalendar(); break;
     case 'add-activity': activitySheet(null); break;
+    case 'quick-add': quickSheet(UI.addMeal, null); break;
     case 'edit-activity': activitySheet(dayLog(UI.date).trening.find(x => x.id === d.id)); break;
     case 'cal-month': openCalendar(d.k); break;
     case 'cal-pick': UI.date = d.k; closeSheet(); setTab('dagbok'); break;

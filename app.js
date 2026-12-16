@@ -178,7 +178,7 @@ function renderAddSheet() {
     ${yList.length ? `<button class="btn wide" data-action="copy-yesterday" style="margin:0 0 4px">↻ Samme ${label.toLowerCase()} som dagen før <small class="muted">(${yList.length} matvarer · ${r0(sumEntries(yList).kcal)} kcal)</small></button>` : ''}
     <div class="btnrow"><button class="btn primary" data-action="scan-new">📷 Scan etikett</button><button class="btn" data-action="new-food">+ Ny matvare</button></div>
     <button class="btn wide" data-action="quick-add">⚡ Hurtigtillegg (bare kalorier)</button>
-    <input id="food-search" type="search" placeholder="Søk i matvarer og måltider" style="margin-top:12px" value="${esc(UI.foodSearch)}">
+    <div class="sticky-search"><input id="food-search" type="search" placeholder="Søk i matvarer og måltider" value="${esc(UI.foodSearch)}"></div>
     <div id="add-list">${listHtml}</div>`);
   $('#food-search').addEventListener('input', e => { UI.foodSearch = e.target.value; renderAddSheet(); });
 }
@@ -200,6 +200,7 @@ function amountSheet({ f, grams, onSave, onDelete, title }) {
     <button class="btn primary wide" id="amt-save">Lagre</button>
     ${onDelete ? `<button class="btn danger wide" id="amt-del">Fjern</button>` : ''}`);
   const inp = $('#amt');
+  inp.focus(); inp.select();
   const upd = () => { const g = num(inp.value); $('#amt-k').textContent = r0(f.kcal * g / 100) + ' kcal'; $('#amt-p').textContent = fmt(f.protein * g / 100) + ' g'; };
   inp.addEventListener('input', upd); upd();
   $('#sheet').querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => { inp.value = c.dataset.g; upd(); }));
@@ -207,9 +208,17 @@ function amountSheet({ f, grams, onSave, onDelete, title }) {
   if (onDelete) $('#amt-del').addEventListener('click', onDelete);
 }
 
+// Mengden som sist ble ført for denne matvaren (brukes som forslag neste gang)
+function lastGrams(foodId) {
+  for (const k of Object.keys(S.log).sort().reverse()) {
+    const day = S.log[k];
+    for (const m of [...MEALS].reverse()) { const list = day[m.key] || []; for (let i = list.length - 1; i >= 0; i--) if (list[i].foodId === foodId) return list[i].grams; }
+  }
+  return null;
+}
 function pickFood(id) {
   const f = food(id); const mealKey = UI.addMeal;
-  amountSheet({ f, grams: f.portion || 100, onSave: g => {
+  amountSheet({ f, grams: lastGrams(f.id) || f.portion || 100, onSave: g => {
     dayLog(UI.date)[mealKey].push({ id: uid(), foodId: f.id, name: f.name, grams: g, kcal: f.kcal, protein: f.protein, carbs: f.carbs || 0, fat: f.fat || 0 });
     f.used = (f.used || 0) + 1; save(); closeSheet(); render();
   } });
@@ -1087,6 +1096,24 @@ document.addEventListener('click', e => {
 
 // Oppdater tidsvisning i aktiv økt hvert minutt
 setInterval(() => { if (UI.tab === 'trening' && S.active && !document.activeElement?.matches('input')) { const m = Math.floor((Date.now() - S.active.start) / 60000); const s = $('#topbar small'); if (s) s.textContent = m + ' min'; } }, 30000);
+
+// ---------- Tastatur på iPhone ----------
+// Arket legges over tastaturet (visualViewport), feltet som får fokus rulles fram, og innholdet markeres så du bare kan skrive.
+function syncViewport() {
+  const vv = window.visualViewport; if (!vv) return;
+  document.documentElement.style.setProperty('--vv-h', vv.height + 'px');
+  document.documentElement.style.setProperty('--vv-top', vv.offsetTop + 'px');
+  document.body.classList.toggle('kb-open', window.innerHeight - vv.height > 120);
+}
+if (window.visualViewport) { visualViewport.addEventListener('resize', syncViewport); visualViewport.addEventListener('scroll', syncViewport); }
+syncViewport();
+document.addEventListener('focusin', e => {
+  const el = e.target;
+  if (!el.matches('input, textarea, select')) return;
+  if (el.matches('input:not([type=file]):not([type=date]):not([type=password])')) setTimeout(() => { try { el.setSelectionRange(0, el.value.length); } catch (_) { el.select(); } }, 0);
+  setTimeout(() => { syncViewport(); el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 300);
+});
+document.addEventListener('focusout', () => setTimeout(syncViewport, 100));
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 if (S.active) UI.tab = 'trening';
